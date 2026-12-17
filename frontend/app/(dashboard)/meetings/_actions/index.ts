@@ -294,6 +294,8 @@ export type ScheduleInput = {
   starts_on: string
   ends_on: string | null
   device_id: string | null
+  /** Are organisers (staff) expected at its meetings? false → no absences for them. */
+  staff_expected: boolean
 }
 
 const CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -343,7 +345,7 @@ export async function createSchedule(input: ScheduleInput): Promise<Result & { c
   const supabase = createAdminClient()
   const { data: schedule, error } = await supabase
     .from('meeting_schedules')
-    .insert({ institution_id: ctx.session.institutionId, ...rule.fields })
+    .insert({ institution_id: ctx.session.institutionId, ...rule.fields, staff_expected: input.staff_expected !== false })
     .select('id')
     .single()
   if (error || !schedule) return { error: error?.message ?? 'Could not create the schedule.' }
@@ -374,7 +376,7 @@ export async function createSchedule(input: ScheduleInput): Promise<Result & { c
  */
 export async function updateSchedule(
   id: string, input: ScheduleInput,
-): Promise<Result & { updated?: number; recreated?: boolean }> {
+): Promise<Result & { updated?: number; recreated?: boolean; absencesRemoved?: number }> {
   const ctx = await clubContext()
   if (ctx.error !== null) return { error: ctx.error }
   if (!(await ownsRecord('meeting_schedules', id, ctx.session))) return { error: 'Schedule not found.' }
@@ -382,7 +384,7 @@ export async function updateSchedule(
   const supabase = createAdminClient()
   const { data } = await supabase
     .from('meeting_schedules')
-    .select('id, title, freq, interval_n, weekday, nth, start_time, duration_minutes, starts_on, ends_on, active, device_id, generated_through')
+    .select('id, title, freq, interval_n, weekday, nth, start_time, duration_minutes, starts_on, ends_on, active, device_id, generated_through, staff_expected')
     .eq('id', id)
     .single()
   const old = data as (MeetingSchedule & { generated_through: string | null }) | null
@@ -402,6 +404,19 @@ export async function updateSchedule(
   const today = todayInZone(tz)
   if (next.ends_on && next.ends_on < today) {
     return { error: 'That end date has already passed. To stop this schedule, use End instead.' }
+  }
+
+  // Organisers expected or not. Applied first, so meetings generated below
+  // inherit it; switching it off also deletes their false absences (past and
+  // upcoming) inside the database function.
+  let absencesRemoved = 0
+  if (input.staff_expected !== old.staff_expected) {
+    const { data: removed, error: staffError } = await supabase.rpc('set_schedule_staff_expected', {
+      p_schedule_id: id,
+      p_expected: input.staff_expected,
+    })
+    if (staffError) return { error: staffError.message }
+    absencesRemoved = (removed as number | null) ?? 0
   }
 
   // Its meetings that haven't started, and which of them already hold a scan.
@@ -451,14 +466,14 @@ export async function updateSchedule(
       .eq('id', id)
     if (error) return { error: error.message }
     const deleteError = await deleteMeetings(free.map((m) => m.id))
-    if (deleteError) { refresh(); return { error: deleteError } }
+    if (deleteError) { refresh(); return { error: deleteError, absencesRemoved } }
 
     const { data: created, error: genError } = await supabase.rpc('generate_scheduled_meetings', { p_schedule_id: id })
     refresh()
     if (genError) {
       return { error: `Schedule saved, but its meetings could not be generated yet (${genError.message}). They will appear after the nightly run.` }
     }
-    return { error: null, updated: (created as number | null) ?? 0, recreated: true }
+    return { error: null, updated: (created as number | null) ?? 0, recreated: true, absencesRemoved }
   }
 
   // Same days: change the upcoming meetings in place.
@@ -511,7 +526,7 @@ export async function updateSchedule(
   if (failed?.error) return { error: failed.error.message }
   if (deleteError) return { error: deleteError }
   const updated = results.filter((r) => !r.error).length + toDelete.length + ((created as number | null) ?? 0)
-  return { error: null, updated, recreated: false }
+  return { error: null, updated, recreated: false, absencesRemoved }
 }
 
 /** Stop a schedule: its not-yet-started meetings are removed; past ones stay. */

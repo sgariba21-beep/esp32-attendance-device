@@ -30,13 +30,13 @@ async function loadMeetings(institutionId: string, institution: InstitutionConfi
     .order('unit_name')
   let meetingsQ = supabase
     .from('meetings')
-    .select('id, title, origin, status, starts_at, ends_at, opened_at, closed_at, device_id, schedule_id, device_deleted_at, not_held')
+    .select('id, title, origin, status, starts_at, ends_at, opened_at, closed_at, device_id, schedule_id, device_deleted_at, not_held, staff_expected')
     .eq('institution_id', institutionId)
     .gte('starts_at', since)
     .order('starts_at')
   let schedulesQ = supabase
     .from('meeting_schedules')
-    .select('id, title, freq, interval_n, weekday, nth, start_time, duration_minutes, starts_on, ends_on, active, device_id')
+    .select('id, title, freq, interval_n, weekday, nth, start_time, duration_minutes, starts_on, ends_on, active, device_id, staff_expected')
     .eq('institution_id', institutionId)
     .eq('active', true)
     .order('created_at')
@@ -57,23 +57,34 @@ async function loadMeetings(institutionId: string, institution: InstitutionConfi
 
   // Expected attendees: active tracked members on a device, or all of them
   // for a meeting open to every device. Exact counts (head: true).
-  const trackedTypes = [
-    ...(institution.track_students ? ['student'] : []),
-    ...(institution.track_staff ? ['staff'] : []),
-  ]
-  const memberCount = (deviceId: string | null) => {
+  // A meeting that doesn't expect organisers counts students only.
+  const memberCount = (deviceId: string | null, types: string[]) => {
     let q = supabase
       .from('members')
       .select('id', { count: 'exact', head: true })
       .eq('institution_id', institutionId)
       .eq('status', 'active')
-      .in('member_type', trackedTypes)
+      .in('member_type', types)
     if (deviceId) q = q.eq('device_id', deviceId)
     return q
   }
-  const expectedRes = await Promise.all([memberCount(null), ...devices.map((d) => memberCount(d.id))])
-  const expected: Record<string, number> = { all: expectedRes[0].count ?? 0 }
-  devices.forEach((d, i) => { expected[d.id] = expectedRes[i + 1].count ?? 0 })
+  const withStaff = [
+    ...(institution.track_students ? ['student'] : []),
+    ...(institution.track_staff ? ['staff'] : []),
+  ]
+  const studentsOnly = withStaff.filter((t) => t !== 'staff')
+  const scopes = [null, ...devices.map((d) => d.id)]
+  const [withStaffRes, studentsOnlyRes] = await Promise.all([
+    Promise.all(scopes.map((s) => memberCount(s, withStaff))),
+    Promise.all(scopes.map((s) => memberCount(s, studentsOnly))),
+  ])
+  const keyOf = (i: number) => (i === 0 ? 'all' : devices[i - 1].id)
+  const expected: Record<string, number> = {}
+  const expectedNoStaff: Record<string, number> = {}
+  scopes.forEach((_, i) => {
+    expected[keyOf(i)] = withStaffRes[i].count ?? 0
+    expectedNoStaff[keyOf(i)] = studentsOnlyRes[i].count ?? 0
+  })
 
   const counts = new Map<string, { present: number; absent: number }>()
   for (const c of (countsRes.data ?? []) as { meeting_id: string; present: number; absent: number }[]) {
@@ -84,7 +95,7 @@ async function loadMeetings(institutionId: string, institution: InstitutionConfi
     ...m,
     present: counts.get(m.id)?.present ?? 0,
     absent: counts.get(m.id)?.absent ?? 0,
-    expected: expected[m.device_id ?? 'all'] ?? 0,
+    expected: (m.staff_expected === false ? expectedNoStaff : expected)[m.device_id ?? 'all'] ?? 0,
     started: Date.parse(m.starts_at) <= now,
   }))
   const live = rows.filter((m) => isLive(m, institution, now))
@@ -131,6 +142,8 @@ export default async function MeetingsPage() {
           label_member: institution.label_member,
           label_members: institution.label_members,
           label_unit: institution.label_unit,
+          label_staff_plural: institution.label_staff_plural,
+          track_staff: institution.track_staff,
         }}
       />
     </>

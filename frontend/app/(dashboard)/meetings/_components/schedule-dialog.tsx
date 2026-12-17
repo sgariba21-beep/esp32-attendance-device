@@ -23,6 +23,8 @@ type Props = {
   pinnedDeviceId: string | null
   timezone: string
   labelUnit: string
+  /** Plural label for staff (e.g. "Organisers"); null hides the option (staff or absences not tracked). */
+  labelStaffPlural: string | null
   /** Called with a line saying what was saved. */
   onSaved: (message: string) => void
 }
@@ -34,7 +36,7 @@ const INTERVALS = [1, 2, 3, 4]
 
 const meetings = (n: number) => `${n} ${n === 1 ? 'meeting' : 'meetings'}`
 
-export function ScheduleDialog({ open, onOpenChange, schedule, devices, pinnedDeviceId, timezone, labelUnit, onSaved }: Props) {
+export function ScheduleDialog({ open, onOpenChange, schedule, devices, pinnedDeviceId, timezone, labelUnit, labelStaffPlural, onSaved }: Props) {
   const editing = !!schedule
   const initialRepeat: Repeat = schedule
     ? (schedule.freq === 'monthly_nth_weekday' ? 'm' : `w${schedule.interval_n}`)
@@ -52,6 +54,7 @@ export function ScheduleDialog({ open, onOpenChange, schedule, devices, pinnedDe
   const [deviceId, setDeviceId] = useState(
     schedule ? (schedule.device_id ?? '') : (pinnedDeviceId ?? (devices.length === 1 ? devices[0].id : '')),
   )
+  const [staffExpected, setStaffExpected] = useState(schedule?.staff_expected ?? true)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -91,15 +94,20 @@ export function ScheduleDialog({ open, onOpenChange, schedule, devices, pinnedDe
       starts_on: startsOn,
       ends_on: endsOn || null,
       device_id: deviceId || null,
+      staff_expected: staffExpected,
     } as const
     if (schedule) {
       const result = await updateSchedule(schedule.id, input)
       setLoading(false)
       if (result.error) { setError(result.error); return }
       const n = result.updated ?? 0
-      onSaved(result.recreated
+      const removed = result.absencesRemoved ?? 0
+      const base = result.recreated
         ? `Recurring meeting updated — ${meetings(n)} scheduled for the next 8 weeks.`
-        : n ? `Recurring meeting updated — ${meetings(n)} changed to match.` : 'Recurring meeting updated.')
+        : n ? `Recurring meeting updated — ${meetings(n)} changed to match.` : 'Recurring meeting updated.'
+      onSaved(removed
+        ? `${base} ${removed} false ${removed === 1 ? 'absence' : 'absences'} removed.`
+        : base)
     } else {
       const result = await createSchedule(input)
       setLoading(false)
@@ -210,6 +218,27 @@ export function ScheduleDialog({ open, onOpenChange, schedule, devices, pinnedDe
               ))}
             </NativeSelect>
           </div>
+
+          {labelStaffPlural && (
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 rounded border-input accent-primary"
+                  checked={staffExpected}
+                  onChange={(e) => setStaffExpected(e.target.checked)}
+                />
+                {labelStaffPlural} are expected at these meetings
+              </label>
+              {!staffExpected && (
+                <p className="text-xs text-muted-foreground">
+                  {labelStaffPlural} won&apos;t be marked absent from these meetings
+                  {schedule && schedule.staff_expected ? ', and the absences already recorded for them here are deleted' : ''}.
+                  One who comes anyway is still recorded as present.
+                </p>
+              )}
+            </div>
+          )}
 
           <p className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
             {summary}

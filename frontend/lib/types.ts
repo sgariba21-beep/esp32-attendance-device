@@ -209,6 +209,8 @@ export type Meeting = {
   device_deleted_at: string | null
   /** Set by the close sweep: closed with no one scanned in, so not held and no absences recorded. */
   not_held: boolean
+  /** False: organisers (staff) aren't expected, so the sweep records no absence for them. */
+  staff_expected: boolean
 }
 
 /** Club mode: a recurrence rule materialised into meetings ~8 weeks ahead. */
@@ -228,4 +230,6 @@ export type MeetingSchedule = {
   ends_on: string | null
   active: boolean
   device_id: string | null
+  /** False: organisers (staff) aren't expected at its meetings. */
+  staff_expected: boolean
 }

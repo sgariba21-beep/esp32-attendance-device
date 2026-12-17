@@ -32,6 +32,8 @@ type Config = {
   label_member: string
   label_members: string
   label_unit: string
+  label_staff_plural: string
+  track_staff: boolean
 }
 
 type Props = {
@@ -270,6 +272,9 @@ export function MeetingsView({ live, upcoming, past, schedules, devices, pinnedD
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {s.device_id ? (deviceOptions.find((d) => d.id === s.device_id)?.label ?? '—') : 'All devices'}
+                      {config.track_staff && !s.staff_expected && (
+                        <span className="block text-xs">{config.label_staff_plural} not expected</span>
+                      )}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-muted-foreground text-sm">
                       From {s.starts_on}{s.ends_on ? ` to ${s.ends_on}` : ''}
@@ -397,6 +402,7 @@ export function MeetingsView({ live, upcoming, past, schedules, devices, pinnedD
           pinnedDeviceId={pinnedDeviceId}
           timezone={tz}
           labelUnit={config.label_unit}
+          labelStaffPlural={config.track_staff && config.track_absences ? config.label_staff_plural : null}
           onSaved={(text) => setNotice({ kind: 'success', text })}
         />
       )}
