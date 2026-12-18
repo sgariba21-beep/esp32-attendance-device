@@ -86,7 +86,7 @@ export async function GET(req: NextRequest) {
 
   type RecordRow = {
     date: string; time: string | null; status: string | null; scan_type: string | null; punctuality: string | null
-    student: { fullname: string; sid: string } | null
+    student: { id: string; fullname: string; sid: string } | null
     academic: { term: string; year: string } | null
     device: { group_name: string; unit_name: string } | null
     institution: { name: string } | null
@@ -100,7 +100,7 @@ export async function GET(req: NextRequest) {
         .from('attendance')
         .select(`
           id, date, time, status, scan_type, punctuality,
-          student:member_id(fullname, sid),
+          student:member_id(id, fullname, sid),
           academic:period_id(term, year),
           device:device_id(group_name, unit_name),
           institution:institution_id(name),
@@ -144,6 +144,9 @@ export async function GET(req: NextRequest) {
   }
   const pct = (present: number, absent: number) => (present + absent > 0 ? present / (present + absent) : null)
 
+  const members = buildMemberStats(statRows)
+  const memberById = new Map(members.map((m) => [m.id, m]))
+
   // ── Sheet 1: Attendance ────────────────────────────────────────────────
   const att = wb.addWorksheet('Attendance', { views: [{ state: 'frozen', ySplit: 1 }] })
   const cols: Partial<ExcelJS.Column>[] = [
@@ -157,6 +160,13 @@ export async function GET(req: NextRequest) {
     { header: 'Scan Type', key: 'scan', width: 12 },
     { header: 'Punctuality', key: 'punct', width: 13 },
   ]
+  // Each row carries its member's totals, so no lookup in another sheet is needed.
+  cols.push(
+    { header: 'Member Present', key: 'mp', width: 15 },
+    { header: 'Member Absent', key: 'ma', width: 15 },
+    { header: 'Member Total', key: 'mt', width: 14 },
+    { header: 'Member Rate %', key: 'mr', width: 15, style: { numFmt: '0%' } },
+  )
   if (isPlatformAdmin) cols.push({ header: 'Institution', key: 'inst', width: 26 })
   att.columns = cols
   for (const r of records) {
@@ -165,7 +175,12 @@ export async function GET(req: NextRequest) {
       const start = r.meeting ? utcToZonedParts(r.meeting.starts_at, clubTz) : null
       period = r.meeting ? `${r.meeting.title ?? 'Untitled meeting'} (${start!.date} ${start!.time})` : ''
     }
+    const ms = r.student ? memberById.get(r.student.id) : undefined
     att.addRow({
+      mp: ms?.present ?? null,
+      ma: ms?.absent ?? null,
+      mt: ms ? ms.present + ms.absent : null,
+      mr: ms && rateApplies ? pct(ms.present, ms.absent) : null,
       date: toDate_(r.date),
       name: r.student?.fullname ?? '',
       sid: r.student?.sid ?? '',
@@ -234,7 +249,6 @@ export async function GET(req: NextRequest) {
     { header: 'Rate %', key: 'rate', width: 10, style: { numFmt: '0%' } },
     { header: 'Last Seen', key: 'last', width: 14, style: { numFmt: DATE_FMT } },
   ]
-  const members = buildMemberStats(statRows)
   for (const m of members) {
     byM.addRow({
       name: m.fullname, sid: m.sid, present: m.present, absent: m.absent, total: m.present + m.absent,

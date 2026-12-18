@@ -24,7 +24,7 @@ import { Toolbar, ToolbarField, ToolbarSeparator } from '@/components/ui/toolbar
 import { MultiSelect } from './multi-select'
 import { pluralize, formatClockTime } from '@/lib/utils'
 import { formatCalendarDate, formatZonedDate, formatZonedTime } from '@/lib/zoned-time'
-import { makeTotals, type MemberStat, type SummaryRow, type MeetingSummaryRow, type Totals } from '@/lib/attendance-stats'
+import { type MemberStat, type SummaryRow, type MeetingSummaryRow, type Totals } from '@/lib/attendance-stats'
 import type { AttendanceRecord, Device, AcademicTerm, InstitutionType } from '@/lib/types'
 
 type MemberOption = { id: string; sid: string; fullname: string; group_name: string; device_id: string }
@@ -166,6 +166,22 @@ function pairRecords(records: AttendanceRecord[]): PairedRow[] {
   return order.map((k) => map.get(k)!)
 }
 
+/** One member's totals across every record the filters match, shown beside each of their rows. */
+function MemberTotalsCell({ stat, showRate }: { stat?: MemberStat; showRate: boolean }) {
+  if (!stat) return <TableCell className="text-right text-muted-foreground">—</TableCell>
+  const total = stat.present + stat.absent
+  const rate = showRate && total > 0 ? Math.round((stat.present / total) * 100) : null
+  return (
+    <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
+      <span className="text-success-foreground font-medium">{stat.present}</span>
+      <span className="text-muted-foreground"> present · </span>
+      <span className="text-destructive font-medium">{stat.absent}</span>
+      <span className="text-muted-foreground"> absent</span>
+      {rate !== null && <span className={`ml-1.5 font-bold ${memberRateColor(rate)}`}>{rate}%</span>}
+    </TableCell>
+  )
+}
+
 function TotalTile({ label, value, className = '' }: { label: string; value: string; className?: string }) {
   return (
     <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
@@ -295,6 +311,7 @@ export function AttendanceView({
   const hasFilters = !!(fromDate || toDate || termId || meetingId || studentIds.length || staffIds.length || deviceIds.length || typeFilter || institutionFilter || statusFilter)
   // A club's rate needs absences, which exist only when absence tracking is on.
   const showRate = !isClub || trackAbsences
+  const statById = new Map(memberStats.map((m) => [m.id, m]))
   const totalPages = Math.ceil(totalCount / pageSize)
   const showInstitutionColumn = isPlatformAdmin
 
@@ -546,6 +563,7 @@ export function AttendanceView({
                       <TableHead>Time In</TableHead>
                       <TableHead>Time Out</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Member totals</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -580,6 +598,7 @@ export function AttendanceView({
                             ? <Badge variant="destructive">Absent</Badge>
                             : <Badge variant="success">Present</Badge>}
                         </TableCell>
+                        <MemberTotalsCell stat={r.student ? statById.get(r.student.id) : undefined} showRate={showRate} />
                       </TableRow>
                     ))}
                   </TableBody>
@@ -598,6 +617,7 @@ export function AttendanceView({
                       <TableHead>{isClub ? 'Meeting' : labels.label_period}</TableHead>
                       <TableHead>Time</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Member totals</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -627,6 +647,7 @@ export function AttendanceView({
                             ? <Badge variant="destructive">Absent</Badge>
                             : <Badge variant="success">Present</Badge>}
                         </TableCell>
+                        <MemberTotalsCell stat={r.student ? statById.get(r.student.id) : undefined} showRate={showRate} />
                       </TableRow>
                     ))}
                   </TableBody>
