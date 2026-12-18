@@ -2,6 +2,10 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole, getInstitution, resolveInstitutionScope, resolveDeviceScope } from '@/lib/supabase/dal'
 import { AttendanceView } from './_components/attendance-view'
 import { RealtimeRefresh } from '@/components/realtime-refresh'
+import {
+  STAT_SELECT, applyAttendanceFilter, fetchAllRows, buildMemberStats, buildUnitSummary,
+  buildMeetingSummary, totalsOf, type AttendanceFilter, type StatRow,
+} from '@/lib/attendance-stats'
 import type { AttendanceRecord, Device, AcademicTerm } from '@/lib/types'
 
 const PAGE_SIZE = 50
@@ -154,41 +158,27 @@ export default async function AttendancePage({
   if (effectiveDeviceIds.length > 0) query = query.in('device_id', effectiveDeviceIds)
   if (typeMemberIds !== null) query = query.in('member_id', typeMemberIds)
 
-  let memberStatsQ = supabase
-    .from('attendance')
-    .select('member_id, status, date')
-
-  if (effectiveInstitutionId) memberStatsQ = memberStatsQ.eq('institution_id', effectiveInstitutionId)
-  if (fromDate) memberStatsQ = memberStatsQ.gte('date', fromDate)
-  if (toDate) memberStatsQ = memberStatsQ.lte('date', toDate)
-  if (termId) memberStatsQ = memberStatsQ.eq('period_id', termId)
-  if (meetingId) memberStatsQ = memberStatsQ.eq('meeting_id', meetingId)
-  if (combinedMemberIds.length > 0) memberStatsQ = memberStatsQ.in('member_id', combinedMemberIds)
-  if (effectiveDeviceIds.length > 0) memberStatsQ = memberStatsQ.in('device_id', effectiveDeviceIds)
-  if (typeMemberIds !== null) memberStatsQ = memberStatsQ.in('member_id', typeMemberIds)
-
   if (statusFilter) query = query.eq('status', statusFilter)
 
-  const [{ data: records, count }, { data: rawStats }] = await Promise.all([query, memberStatsQ])
-
-  type RawStat = { member_id: string; status: string; date: string }
-  const statMap = new Map<string, { present: number; absent: number; lastSeen: string | null }>()
-  for (const r of (rawStats ?? []) as RawStat[]) {
-    if (!statMap.has(r.member_id)) statMap.set(r.member_id, { present: 0, absent: 0, lastSeen: null })
-    const s = statMap.get(r.member_id)!
-    if (r.status === 'present') {
-      s.present++
-      if (!s.lastSeen || r.date > s.lastSeen) s.lastSeen = r.date
-    } else {
-      s.absent++
-    }
+  // Totals cover EVERY record the filters match (not just this page), and
+  // ignore the status filter so the rate always has both sides.
+  const statFilter: AttendanceFilter = {
+    institutionId: effectiveInstitutionId,
+    fromDate, toDate, termId, meetingId,
+    memberIds: combinedMemberIds,
+    deviceIds: effectiveDeviceIds,
+    typeMemberIds,
   }
-  const memberStats = Array.from(statMap.entries())
-    .map(([id, s]) => {
-      const m = allMembersList.find((x) => x.id === id)
-      return { id, fullname: m?.fullname ?? '—', sid: m?.sid ?? '—', member_type: m?.member_type ?? 'student', ...s }
-    })
-    .sort((a, b) => a.fullname.localeCompare(b.fullname))
+  const [{ data: records, count }, statRows] = await Promise.all([
+    query,
+    fetchAllRows<StatRow>(() =>
+      applyAttendanceFilter(supabase.from('attendance').select(STAT_SELECT).order('id'), statFilter)),
+  ])
+
+  const memberStats = buildMemberStats(statRows)
+  const summary = buildUnitSummary(statRows)
+  const meetingSummary = isClub ? buildMeetingSummary(statRows) : []
+  const totals = totalsOf(statRows)
 
   // The records table spans every tracked member type, so its member-column header
   // reflects all of them (e.g. "Student / Teacher") rather than a single type.
@@ -212,6 +202,9 @@ export default async function AttendancePage({
         timezone={institution.timezone}
         trackAbsences={institution.track_absences}
         memberStats={memberStats}
+        summary={summary}
+        meetingSummary={meetingSummary}
+        totals={totals}
         page={page}
         pageSize={PAGE_SIZE}
         totalCount={count ?? 0}

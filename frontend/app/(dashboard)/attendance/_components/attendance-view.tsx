@@ -24,19 +24,10 @@ import { Toolbar, ToolbarField, ToolbarSeparator } from '@/components/ui/toolbar
 import { MultiSelect } from './multi-select'
 import { pluralize, formatClockTime } from '@/lib/utils'
 import { formatCalendarDate, formatZonedDate, formatZonedTime } from '@/lib/zoned-time'
+import { makeTotals, type MemberStat, type SummaryRow, type MeetingSummaryRow, type Totals } from '@/lib/attendance-stats'
 import type { AttendanceRecord, Device, AcademicTerm, InstitutionType } from '@/lib/types'
 
 type MemberOption = { id: string; sid: string; fullname: string; group_name: string; device_id: string }
-
-type MemberStat = {
-  id: string
-  fullname: string
-  sid: string
-  member_type: string
-  present: number
-  absent: number
-  lastSeen: string | null
-}
 
 type Labels = {
   label_member: string
@@ -82,6 +73,10 @@ type Props = {
   institutionType: InstitutionType
   timeFormat: '12h' | '24h'
   memberStats: MemberStat[]
+  /** Totals over every record the filters match, not just this page. */
+  summary: SummaryRow[]
+  meetingSummary: MeetingSummaryRow[]
+  totals: Totals
   teacherNoDevice?: boolean
   /** Session is pinned to a single device (teacher/staff always, admin when bound). */
   deviceLocked?: boolean
@@ -171,61 +166,13 @@ function pairRecords(records: AttendanceRecord[]): PairedRow[] {
   return order.map((k) => map.get(k)!)
 }
 
-type SummaryRow = {
-  key: string
-  classLabel: string
-  term: string
-  year: string
-  present: number
-  absent: number
-  total: number
-}
-
-function buildSummary(records: AttendanceRecord[]): SummaryRow[] {
-  const map = new Map<string, SummaryRow>()
-
-  for (const r of records) {
-    const term = r.academic?.term ?? '—'
-    const year = r.academic?.year ?? '—'
-    const classLabel = r.device ? formatClass(r.device) : '—'
-    const key = `${classLabel}||${term}||${year}`
-
-    if (!map.has(key)) {
-      map.set(key, { key, classLabel, term, year, present: 0, absent: 0, total: 0 })
-    }
-    const row = map.get(key)!
-    row.total++
-    if (r.status === 'present') row.present++
-    else row.absent++
-  }
-
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.year !== b.year) return b.year.localeCompare(a.year)
-    if (a.term !== b.term) return a.term.localeCompare(b.term)
-    return a.classLabel.localeCompare(b.classLabel)
-  })
-}
-
-type MeetingSummaryRow = {
-  key: string
-  meeting: NonNullable<AttendanceRecord['meeting']>
-  present: number
-  absent: number
-}
-
-// Club mode: one row per meeting, newest first. Counts ARRIVAL rows only
-// (present / time_in, and absences), so a time-in/out member is one person
-// per meeting, not two.
-function buildMeetingSummary(records: AttendanceRecord[]): MeetingSummaryRow[] {
-  const map = new Map<string, MeetingSummaryRow>()
-  for (const r of records) {
-    if (!r.meeting || r.scan_type === 'time_out') continue
-    if (!map.has(r.meeting.id)) map.set(r.meeting.id, { key: r.meeting.id, meeting: r.meeting, present: 0, absent: 0 })
-    const row = map.get(r.meeting.id)!
-    if (r.status === 'present') row.present++
-    else row.absent++
-  }
-  return Array.from(map.values()).sort((a, b) => b.meeting.starts_at.localeCompare(a.meeting.starts_at))
+function TotalTile({ label, value, className = '' }: { label: string; value: string; className?: string }) {
+  return (
+    <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-xs">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`text-2xl font-semibold tabular-nums ${className}`}>{value}</div>
+    </div>
+  )
 }
 
 function meetingName(m: { title: string | null }): string {
@@ -235,7 +182,7 @@ function meetingName(m: { title: string | null }): string {
 export function AttendanceView({
   records, students, staffMembers, devices, academic, filters, page, pageSize,
   totalCount, role, assignedUnit, labels, institutions,
-  track_students, track_staff, institutionType, timeFormat, memberStats, teacherNoDevice,
+  track_students, track_staff, institutionType, timeFormat, memberStats, summary, meetingSummary, totals, teacherNoDevice,
   deviceLocked: deviceLockedProp, meetings = [], timezone = 'UTC', trackAbsences = false,
 }: Props) {
   const fmtTime = (t: string) => formatClockTime(t, timeFormat)
@@ -346,8 +293,8 @@ export function AttendanceView({
   }
 
   const hasFilters = !!(fromDate || toDate || termId || meetingId || studentIds.length || staffIds.length || deviceIds.length || typeFilter || institutionFilter || statusFilter)
-  const summary = buildSummary(records)
-  const meetingSummary = isClub ? buildMeetingSummary(records) : []
+  // A club's rate needs absences, which exist only when absence tracking is on.
+  const showRate = !isClub || trackAbsences
   const totalPages = Math.ceil(totalCount / pageSize)
   const showInstitutionColumn = isPlatformAdmin
 
@@ -395,10 +342,10 @@ export function AttendanceView({
                 Clear filters
               </Button>
             )}
-            <a href={buildExportUrl()} download="attendance-export.csv">
+            <a href={buildExportUrl()} download="attendance-export.xlsx">
               <Button variant="outline" size="sm">
                 <Download className="h-4 w-4 mr-1.5" />
-                Export CSV
+                Export Excel
               </Button>
             </a>
           </div>
@@ -566,6 +513,14 @@ export function AttendanceView({
         )}
       </Toolbar>
 
+      {/* Totals across every record the filters match */}
+      <div className={`grid grid-cols-2 gap-3 sm:grid-cols-4 transition-opacity duration-150 ${isPending ? 'opacity-50' : ''}`}>
+        <TotalTile label="Attendance rate" value={showRate ? (totals.rate !== null ? `${totals.rate}%` : '—') : '—'} className={memberRateColor(showRate ? totals.rate : null)} />
+        <TotalTile label="Present" value={totals.present.toLocaleString('en-GB')} className="text-success-foreground" />
+        <TotalTile label="Absent" value={totals.absent.toLocaleString('en-GB')} className="text-destructive" />
+        <TotalTile label="Total" value={totals.total.toLocaleString('en-GB')} />
+      </div>
+
       <div className={`transition-opacity duration-150 ${isPending ? 'opacity-50 pointer-events-none' : ''}`}>
         <Tabs defaultValue="records">
           <TabsList>
@@ -721,10 +676,16 @@ export function AttendanceView({
                           </TableRow>
                         )
                       })}
+                      <TableRow className="bg-muted/40 font-semibold">
+                        <TableCell>Total</TableCell>
+                        <TableCell className="text-right tabular-nums">{showRate && totals.rate !== null ? `${totals.rate}%` : '—'}</TableCell>
+                        <TableCell className="text-right tabular-nums text-success-foreground">{totals.present}</TableCell>
+                        <TableCell className="text-right tabular-nums text-destructive">{totals.absent}</TableCell>
+                      </TableRow>
                     </TableBody>
                   </Table>
                   <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
-                    Covers the records on this page. Attendance % needs absences, so it shows once a meeting has closed
+                    Covers all records matching the filters. Attendance % needs absences, so it shows once a meeting has closed
                     {trackAbsences ? '' : ' — and absence tracking is off for this club (Settings → Meetings)'}.
                   </p>
                 </div>
@@ -763,6 +724,13 @@ export function AttendanceView({
                         <TableCell className="text-right tabular-nums">{row.total}</TableCell>
                       </TableRow>
                     ))}
+                    <TableRow className="bg-muted/40 font-semibold">
+                      <TableCell colSpan={3}>Total</TableCell>
+                      <TableCell className="text-right tabular-nums">{totals.rate !== null ? `${totals.rate}%` : '—'}</TableCell>
+                      <TableCell className="text-right tabular-nums text-success-foreground">{totals.present}</TableCell>
+                      <TableCell className="text-right tabular-nums text-destructive">{totals.absent}</TableCell>
+                      <TableCell className="text-right tabular-nums">{totals.total}</TableCell>
+                    </TableRow>
                   </TableBody>
                 </Table>
               </div>
@@ -815,6 +783,16 @@ export function AttendanceView({
                         </TableRow>
                       )
                     })}
+                    <TableRow className="bg-muted/40 font-semibold">
+                      <TableCell>Total ({memberStats.length})</TableCell>
+                      <TableCell className="text-right tabular-nums text-success-foreground">{totals.present}</TableCell>
+                      <TableCell className="text-right tabular-nums text-destructive">{totals.absent}</TableCell>
+                      <TableCell className="text-right tabular-nums">{totals.total}</TableCell>
+                      <TableCell className={`text-right tabular-nums ${memberRateColor(showRate ? totals.rate : null)}`}>
+                        {showRate && totals.rate !== null ? `${totals.rate}%` : '—'}
+                      </TableCell>
+                      <TableCell />
+                    </TableRow>
                   </TableBody>
                 </Table>
               </div>
